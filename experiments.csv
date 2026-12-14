@@ -1,0 +1,8 @@
+﻿stage,desc,params,epochs,best_test_acc,final_train_acc,overfit_gap,time_sec
+v1_mini,单层CNN基线（无BN/无Dropout/无增强/固定LR）,33218,15,90.20,96.52,6.32,128.4
+v2_deep,三层CNN（+多层卷积堆叠，仍无BN/无Dropout/无增强）,2191170,15,92.10,98.98,6.88,123.6
+v3_bn,三层CNN + BatchNorm（稳定特征分布，加速收敛）,2191650,15,93.10,99.80,6.70,126.3
+v4_dropout,三层CNN + BN + Dropout（随机丢弃抑制过拟合）,2191650,15,93.70,97.72,4.02,130.4
+v5_aug,三层CNN + BN + Dropout + 数据增强（扩充样本多样性）,2191650,15,94.45,92.94,-1.51,171.1
+v6_scheduler,三层CNN + BN + Dropout + 增强 + 余弦学习率调度,2191650,15,94.55,93.52,-1.03,170.4
+v7_resnet,残差网络 ResNet（跳跃连接 + 全局平均池化 + 增强 + 余弦LR）,2775618,30,94.50,97.70,3.20,535.4

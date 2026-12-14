@@ -1,0 +1,11 @@
+# Python 缓存
+__pycache__/
+*.pyc
+
+# PyCharm 配置
+.idea/
+
+# 训练产出的模型权重和大数据集（不要传到 GitHub）
+checkpoints/
+*.pth
+data/
