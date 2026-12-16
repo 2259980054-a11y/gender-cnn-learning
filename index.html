@@ -63,6 +63,31 @@
       font-size: 0.95rem;
     }
 
+    .status-row {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .model-select {
+      background: rgba(255, 255, 255, 0.08);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 6px 14px;
+      font-size: 0.85rem;
+      font-weight: 600;
+      cursor: pointer;
+      outline: none;
+    }
+
+    .model-select option {
+      background: #141c32;
+      color: var(--text);
+    }
+
     .status-pill {
       align-self: center;
       display: inline-flex;
@@ -320,10 +345,16 @@
   <div class="app">
     <header>
       <h1>Gender-CNN 浏览器端性别识别</h1>
-      <p>基于自研 ResNetGender（测试准确率 95.10%）· ONNX Runtime Web 本地推理，图片绝不上传服务器</p>
-      <div class="status-pill">
-        <span id="statusDot" class="dot"></span>
-        <span id="statusText">正在加载 ONNX 模型...</span>
+      <p>支持一键切换 YOLOv8n-cls（96.40%）与自研 ResNetGender（95.10%）· 纯前端本地推理</p>
+      <div class="status-row">
+        <select id="modelSelect" class="model-select">
+          <option value="yolo" selected>YOLOv8n-cls（224×224 · 96.40% · 5.5MB）</option>
+          <option value="resnet">ResNetGender（64×64 · 95.10% · 10.6MB）</option>
+        </select>
+        <div class="status-pill">
+          <span id="statusDot" class="dot"></span>
+          <span id="statusText">正在加载 ONNX 模型...</span>
+        </div>
       </div>
     </header>
 
@@ -384,12 +415,12 @@
           </div>
         </div>
 
-        <!-- 展示实际送进 ResNet 的 64x64 裁剪图，直观理解模型“看到”了什么 -->
+        <!-- 展示实际送进模型的裁剪图，直观对比 224x224 与 64x64 视野 -->
         <div class="crop-preview-wrap">
-          <canvas id="cropCanvas" width="64" height="64"></canvas>
+          <canvas id="cropCanvas" width="224" height="224"></canvas>
           <div>
-            <strong style="color: var(--text);">模型实际视野（64×64）</strong><br />
-            预处理与训练时完全一致：居中正方形裁剪 → Resize(64×64) → ImageNet 标准化。
+            <strong id="cropTitle" style="color: var(--text);">模型实际视野（224×224）</strong><br />
+            <span id="cropDesc">预处理与训练一致：居中正方形裁剪 → Resize(224×224) → 像素 / 255。</span>
           </div>
         </div>
 
@@ -401,20 +432,39 @@
   </div>
 
   <script>
-    // ===== 核心配置（与训练脚本 engine.py 保持 100% 一致） =====
-    const MODEL_URL = "./web_model/gender_resnet.onnx";
-    const IMG_SIZE = 64;
+    // ===== 核心配置（双模型自适应预处理与后处理） =====
+    const MODELS = {
+      yolo: {
+        name: "YOLOv8n-cls · 224×224",
+        url: "./web_model/gender_yolov8n_cls.onnx",
+        imgSize: 224,
+        useImageNetNorm: false,   // YOLOv8-cls 只需像素 / 255.0
+        outputIsProb: true,       // YOLOv8-cls 导出已内置 Softmax，直接输出概率
+        desc: "预处理与训练一致：居中正方形裁剪 → Resize(224×224) → 像素 / 255。",
+      },
+      resnet: {
+        name: "ResNetGender · 64×64",
+        url: "./web_model/gender_resnet.onnx",
+        imgSize: 64,
+        useImageNetNorm: true,    // ResNetGender 使用 ImageNet 均值方差标准化
+        outputIsProb: false,      // ResNetGender 输出原始 logits，需前端做 Softmax
+        desc: "预处理与训练一致：居中正方形裁剪 → Resize(64×64) → ImageNet 标准化。",
+      },
+    };
     const MEAN = [0.485, 0.456, 0.406];
     const STD = [0.229, 0.224, 0.225];
-    // ImageFolder 按字母顺序：0 = female, 1 = male
     const CLASSES = ["female", "male"];
 
+    let currentModelKey = "yolo";
     let session = null;
     let stream = null;
     let liveTimer = null;
     let isInferring = false;
 
     // DOM 元素
+    const modelSelect = document.getElementById("modelSelect");
+    const cropTitle = document.getElementById("cropTitle");
+    const cropDesc = document.getElementById("cropDesc");
     const statusDot = document.getElementById("statusDot");
     const statusText = document.getElementById("statusText");
     const tabUpload = document.getElementById("tabUpload");
@@ -440,53 +490,74 @@
     const femaleBar = document.getElementById("femaleBar");
     const maleBar = document.getElementById("maleBar");
 
-    // ===== 1. 加载 ONNX 模型 =====
-    async function initModel() {
+    // ===== 1. 加载 ONNX 模型（支持动态切换） =====
+    async function initModel(modelKey = currentModelKey) {
+      currentModelKey = modelKey;
+      const cfg = MODELS[modelKey];
+      session = null;
+      statusDot.className = "dot";
+      statusText.textContent = `正在加载 ${cfg.name} ...`;
+      btnChoose.disabled = true;
+      btnStartCam.disabled = true;
+
+      cropCanvas.width = cfg.imgSize;
+      cropCanvas.height = cfg.imgSize;
+      cropTitle.textContent = `模型实际视野（${cfg.imgSize}×${cfg.imgSize}）`;
+      cropDesc.textContent = cfg.desc;
+
       try {
-        // 使用 WASM 后端，兼容所有 Windows / Mac / 手机浏览器
-        session = await ort.InferenceSession.create(MODEL_URL, {
+        session = await ort.InferenceSession.create(cfg.url, {
           executionProviders: ["wasm"],
         });
-        statusDot.classList.add("ready");
-        statusText.textContent = "模型加载成功（ResNetGender · 64×64）";
+        statusDot.className = "dot ready";
+        statusText.textContent = `模型加载成功（${cfg.name}）`;
         btnChoose.disabled = false;
         btnStartCam.disabled = false;
       } catch (err) {
-        statusDot.classList.add("error");
+        statusDot.className = "dot error";
         statusText.textContent = "模型加载失败：请通过本地 HTTP 服务或 GitHub Pages 打开";
         console.error("ONNX 加载失败：", err);
       }
     }
 
-    // ===== 2. 图像预处理：居中正方形裁剪 -> 64x64 -> ImageNet 标准化 -> NCHW 张量 =====
+    modelSelect.addEventListener("change", (e) => initModel(e.target.value));
+
+    // ===== 2. 图像预处理：居中正方形裁剪 -> Resize -> 标准化 -> NCHW 张量 =====
     function preprocessToTensor(source, isVideo = false) {
+      const cfg = MODELS[currentModelKey];
+      const size = cfg.imgSize;
       const srcW = isVideo ? source.videoWidth : source.naturalWidth;
       const srcH = isVideo ? source.videoHeight : source.naturalHeight;
 
-      // 摄像头模式下按取景框比例裁剪中间 66% 正方形；上传图片直接裁中间最大正方形
       const minSide = Math.min(srcW, srcH);
       const cropSize = isVideo ? minSide * 0.66 : minSide;
       const sx = (srcW - cropSize) / 2;
       const sy = (srcH - cropSize) / 2;
 
-      cropCtx.clearRect(0, 0, IMG_SIZE, IMG_SIZE);
-      cropCtx.drawImage(source, sx, sy, cropSize, cropSize, 0, 0, IMG_SIZE, IMG_SIZE);
+      cropCtx.clearRect(0, 0, size, size);
+      cropCtx.drawImage(source, sx, sy, cropSize, cropSize, 0, 0, size, size);
 
-      const { data } = cropCtx.getImageData(0, 0, IMG_SIZE, IMG_SIZE); // RGBA 交错排列
-      const floatData = new Float32Array(3 * IMG_SIZE * IMG_SIZE);     // PyTorch NCHW 排列
-      const area = IMG_SIZE * IMG_SIZE;
+      const { data } = cropCtx.getImageData(0, 0, size, size);
+      const floatData = new Float32Array(3 * size * size);
+      const area = size * size;
 
       for (let i = 0; i < area; i++) {
         const r = data[i * 4] / 255.0;
         const g = data[i * 4 + 1] / 255.0;
         const b = data[i * 4 + 2] / 255.0;
 
-        floatData[i] = (r - MEAN[0]) / STD[0];              // R 通道
-        floatData[area + i] = (g - MEAN[1]) / STD[1];       // G 通道
-        floatData[2 * area + i] = (b - MEAN[2]) / STD[2];   // B 通道
+        if (cfg.useImageNetNorm) {
+          floatData[i] = (r - MEAN[0]) / STD[0];
+          floatData[area + i] = (g - MEAN[1]) / STD[1];
+          floatData[2 * area + i] = (b - MEAN[2]) / STD[2];
+        } else {
+          floatData[i] = r;
+          floatData[area + i] = g;
+          floatData[2 * area + i] = b;
+        }
       }
 
-      return new ort.Tensor("float32", floatData, [1, 3, IMG_SIZE, IMG_SIZE]);
+      return new ort.Tensor("float32", floatData, [1, 3, size, size]);
     }
 
     // ===== 3. 执行推理并更新界面 =====
@@ -494,18 +565,24 @@
       if (!session || isInferring) return;
       isInferring = true;
       try {
+        const cfg = MODELS[currentModelKey];
         const t0 = performance.now();
         const inputTensor = preprocessToTensor(source, isVideo);
         const feeds = { [session.inputNames[0]]: inputTensor };
         const results = await session.run(feeds);
-        const logits = results[session.outputNames[0]].data; // [female_score, male_score]
+        const out = results[session.outputNames[0]].data;
 
-        // Softmax 把原始分数转成概率（加起来等于 100%）
-        const maxVal = Math.max(logits[0], logits[1]);
-        const exp0 = Math.exp(logits[0] - maxVal);
-        const exp1 = Math.exp(logits[1] - maxVal);
-        const pFemale = exp0 / (exp0 + exp1);
-        const pMale = exp1 / (exp0 + exp1);
+        let pFemale, pMale;
+        if (cfg.outputIsProb) {
+          pFemale = out[0];
+          pMale = out[1];
+        } else {
+          const maxVal = Math.max(out[0], out[1]);
+          const exp0 = Math.exp(out[0] - maxVal);
+          const exp1 = Math.exp(out[1] - maxVal);
+          pFemale = exp0 / (exp0 + exp1);
+          pMale = exp1 / (exp0 + exp1);
+        }
         const costMs = (performance.now() - t0).toFixed(1);
 
         const isFemale = pFemale >= pMale;
