@@ -1,0 +1,20 @@
+# ============================================================
+# Gender-CNN 项目依赖清单
+# 安装命令：pip install -r requirements.txt
+# 注意：Windows NVIDIA 显卡用户如需 CUDA 加速，建议先按 PyTorch 官网命令安装带 CUDA 的 torch/torchvision；
+#      Mac (Apple Silicon) 用户直接安装默认版本即可自动启用 MPS 加速。
+# ============================================================
+
+# 1. 核心深度学习框架（支持 CUDA / Mac MPS / CPU）
+torch>=2.0.0
+torchvision>=0.15.0
+
+# 2. 数值计算与图像读取
+numpy>=1.24.0,<3.0.0
+Pillow>=9.5.0
+
+# 3. ONNX 模型导出（用于 index.html 浏览器端纯前端推理）
+onnx>=1.14.0
+
+# 4. YOLO 迁移学习与多模型横评（train_yolo.py / benchmark_yolo.py）
+ultralytics>=8.3.0
