@@ -11,3 +11,6 @@ checkpoints/
 *.pt
 runs/
 data/
+model/
+error_cases/
+error_grid_top25.jpg
